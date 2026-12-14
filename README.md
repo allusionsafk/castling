@@ -8,7 +8,7 @@ It is named after the one chess move where two pieces trade places.
 
 You have a 60 GB game on the laptop and another on the phone. You want them the other way round, and there isn't 60 GB free on either. Castling copies a piece, checks it, frees the space it came from, and repeats in both directions until the two folders have traded places.
 
-> **Status: preview.** The automated tests cover whole swaps, pauses and pulled cables against a simulated phone. Castling has not yet been tested on a physical phone, so there is no download yet. It deletes originals by design: keep a backup of anything you can't replace.
+> **Status: preview.** The automated tests cover whole swaps, pauses and pulled cables against a simulated phone. On 14 December 2026 the device test below also passed on a Galaxy S26 Ultra, moving a 1.99 GB file each way, with the phone unlocked and then locked. A cable has not yet been pulled from a physical phone mid-swap, so there is no download yet. It deletes originals by design: keep a backup of anything you can't replace.
 
 ## What you see
 
@@ -39,11 +39,19 @@ Games and other apps won't find a folder while it is on the phone. Bring it back
 
 You need Windows 10 or 11, an Android phone, a USB data cable and Google's free [platform-tools](https://developer.android.com/tools/releases/platform-tools). Castling doesn't include platform-tools, because Google's licence doesn't allow it.
 
-1. On the phone, turn on Developer options, then USB debugging.
-2. Connect the phone, unlock it, and allow this PC.
-3. Add a folder on either side and send it across.
+1. Connect the phone. Castling shows the steps for a Samsung, another Android phone or an iPhone, and recognises most phones by itself.
+2. On a Samsung, turn off Auto Blocker (Settings › Security and privacy). It blocks USB debugging.
+3. Tap Build number seven times (Settings › About phone, under Software information on a Samsung), then turn on USB debugging in Developer options.
+4. Unlock the phone and tap Allow.
+5. Add a folder on either side and send it across.
 
-Use a USB 3 cable and port if you can. Castling shows what the connection agreed on. USB debugging gives a trusted PC wide access to your phone, so turn it off when you've finished.
+You can lock the phone during a swap. Leave the cable in.
+
+Use a USB 3 cable and port if you can. Castling shows what the connection agreed on. USB debugging gives a trusted PC wide access to your phone, so turn it off when you've finished, and turn Auto Blocker back on. Some Samsung phones turn Auto Blocker on again by themselves after about 30 minutes. If that stops a swap, turn it off and choose Resume.
+
+**Why not the normal file connection (MTP)?** MTP is how Explorer opens a phone. It can't check a copy on the phone, or carry on part-way through a large file. Castling needs both before it may delete an original.
+
+**iPhone:** Castling can't swap with one. An iPhone has no USB debugging and doesn't let a PC move whole folders in and out. Use the Photos app in Windows for photos and videos, and [Apple Devices](https://support.apple.com/120402) for files inside apps that share them.
 
 ## Build it
 

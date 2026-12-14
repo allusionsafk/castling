@@ -181,7 +181,7 @@ impl App {
                 say(ui, note, body(14.5), CLOCK.ink);
             }
             if report.notes.is_empty() {
-                say(ui, "You can unplug the phone. If you won't swap again soon, turn USB debugging off.", body(14.5), CLOCK.soft);
+                say(ui, "You can unplug the phone. If you won't swap again soon, turn USB debugging off, and Auto Blocker back on if you use it.", body(14.5), CLOCK.soft);
             }
         });
     }

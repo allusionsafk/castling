@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const CARD: f32 = 74.0;
-const GET_ADB: &str = "https://developer.android.com/tools/releases/platform-tools";
 /// Text on an amber card.
 const ON_AMBER: Color32 = Color32::from_rgb(0x4A, 0x35, 0x05);
 
@@ -43,7 +42,7 @@ impl App {
             egui::ScrollArea::vertical().id_salt("cards").auto_shrink([false, false]).show(&mut child, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
                 if side == Side::Phone && self.device().is_none() && !self.busy() {
-                    self.connect_help(ui);
+                    self.guide(ui);
                     ui.add_space(10.0);
                 }
                 self.cards(ui, side, rect, &mut toggled);
@@ -306,55 +305,6 @@ impl App {
         }
     }
 
-    fn connect_help(&mut self, ui: &mut Ui) {
-        let skin = theme::PHONE;
-        let trouble;
-        let steps: &[&str] = match &self.link {
-            Link::Waiting => &["Looking for your phone…"],
-            Link::Ready(_) => &[],
-            Link::Trouble(e) => {
-                trouble = e.clone();
-                &[trouble.as_str()]
-            }
-            Link::Locked => &["Unlock your phone.", "Tap Allow when it asks about USB debugging."],
-            Link::Several => &["More than one Android device is connected. Leave only the phone you want to use."],
-            Link::Wireless => &["This phone is connected over Wi-Fi. Use a USB cable instead: it is faster and steadier."],
-            Link::Nobody => &[
-                "Connect your Android phone with a USB 3 data cable.",
-                "On the phone, open Settings, then About phone, and tap Build number seven times.",
-                "In Developer options, turn on USB debugging.",
-            ],
-            Link::NoAdb => {
-                say(ui, "Castling needs Google's free platform-tools to talk to your phone.", body(16.0), skin.ink);
-                let mut picked = None;
-                ui.horizontal_wrapped(|ui| {
-                    if primary(ui, "Get them from Google").clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(GET_ADB));
-                    }
-                    if quiet(ui, "I have adb.exe…", skin).clicked() {
-                        picked = rfd::FileDialog::new().set_title("Choose adb.exe").add_filter("adb.exe", &["exe"]).pick_file();
-                    }
-                });
-                if let Some(path) = picked {
-                    self.library.adb = Some(path.clone());
-                    if let Ok(mut adb) = self.adb.lock() {
-                        *adb = Some(path);
-                    }
-                    self.save();
-                }
-                &["Unzip the download, then choose adb.exe inside it."]
-            }
-        };
-        for (i, step) in steps.iter().enumerate() {
-            ui.horizontal_top(|ui| {
-                if steps.len() > 1 {
-                    say(ui, (i + 1).to_string(), strong(16.0), AMBER);
-                }
-                ui.add(egui::Label::new(RichText::new(*step).font(body(16.0)).color(skin.ink)).wrap());
-            });
-        }
-    }
-
     /// Pieces crossing the middle, at a pace set by the real speed.
     fn track(&self, ui: &Ui, board: Rect) {
         let Job::Running { meter, .. } = &self.job else { return };
@@ -463,7 +413,7 @@ impl App {
             }
             say(
                 ui,
-                "Each original is deleted only after its copy matches by SHA-256. You can pause or unplug and resume later.",
+                "Each original is deleted only after its copy matches by SHA-256. You can lock the phone, or pause, unplug and resume later.",
                 body(15.5),
                 INK,
             );

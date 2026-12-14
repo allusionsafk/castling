@@ -12,6 +12,9 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CR_SUCCESS,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     MoveFileExW,
@@ -20,6 +23,41 @@ use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetTh
 
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
+}
+
+/// Who made the phone on the cable, as far as setting it up goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Maker {
+    Samsung,
+    Android,
+    Apple,
+}
+
+/// The phone Windows has open as a media device. This works before USB debugging is on.
+pub fn plugged_phone() -> Option<Maker> {
+    // Windows' own class for portable devices. USB drives are in it too, under another kind of name.
+    let class = wide(OsStr::new("{eec5ad98-8080-425f-922a-dabf3de3f69a}"));
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut size = 0;
+    // SAFETY: `class` ends in a null, and the list is written only within the size asked for.
+    let list = unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut size, class.as_ptr(), flags) != CR_SUCCESS {
+            return None;
+        }
+        let mut list = vec![0_u16; size as usize];
+        if CM_Get_Device_ID_ListW(class.as_ptr(), list.as_mut_ptr(), size, flags) != CR_SUCCESS {
+            return None;
+        }
+        list
+    };
+    list.split(|c| *c == 0).find_map(|id| maker(&String::from_utf16_lossy(id)))
+}
+fn maker(id: &str) -> Option<Maker> {
+    match id.to_ascii_uppercase().strip_prefix("USB\\VID_")?.get(..4)? {
+        "04E8" => Some(Maker::Samsung),
+        "05AC" => Some(Maker::Apple),
+        _ => Some(Maker::Android),
+    }
 }
 
 /// Keeps Windows awake while a swap runs on this thread.
@@ -259,6 +297,16 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phones_are_told_apart_by_their_usb_maker() {
+        assert_eq!(maker(r"USB\VID_04E8&PID_6860&MS_COMP_MTP&SAMSUNG_ANDROID\6&1"), Some(Maker::Samsung));
+        assert_eq!(maker(r"usb\vid_05ac&pid_12a8&mi_00\6&2"), Some(Maker::Apple));
+        assert_eq!(maker(r"USB\VID_18D1&PID_4EE1\3"), Some(Maker::Android));
+        assert_eq!(maker(r"SWD\WPDBUSENUM\{1}#0000"), None, "a USB drive");
+        assert_eq!(maker(""), None);
+        plugged_phone();
+    }
 
     #[test]
     fn important_folders_are_refused() {

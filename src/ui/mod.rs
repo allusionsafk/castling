@@ -2,6 +2,7 @@
 
 mod board;
 mod clock;
+mod guide;
 pub mod theme;
 mod widgets;
 
@@ -57,6 +58,7 @@ enum Job {
 
 enum News {
     Link(Link),
+    Plugged(Option<pc::Maker>),
     Phone(String, Option<String>, Option<Space>),
     /// The round of looking it belongs to, the folder, and where it was.
     Folder(u64, Folder, Found),
@@ -74,6 +76,11 @@ pub struct App {
     send: Sender<News>,
     news: Receiver<News>,
     link: Link,
+    /// The phone Windows sees on a USB cable, whether or not it lets Castling in.
+    plugged: Option<pc::Maker>,
+    /// The phone the person chose in the guide.
+    maker: Option<pc::Maker>,
+    why_not_mtp: bool,
     phone_name: Option<String>,
     phone_space: Option<Space>,
     found: BTreeMap<String, Found>,
@@ -112,6 +119,9 @@ impl App {
             send: send.clone(),
             news,
             link: Link::Waiting,
+            plugged: None,
+            maker: None,
+            why_not_mtp: false,
             phone_name: None,
             phone_space: None,
             found: BTreeMap::new(),
@@ -222,6 +232,7 @@ impl App {
                         }
                     }
                 }
+                News::Plugged(plugged) => self.plugged = plugged,
                 News::Phone(serial, name, space) => {
                     if self.device().is_some_and(|d| d.serial == serial) {
                         self.phone_name = name;
@@ -419,8 +430,14 @@ fn find(phone: Option<&Phone>, folder: &Folder) -> Result<Found> {
 }
 
 fn watch(ctx: &egui::Context, port: u16, adb: &Mutex<Option<PathBuf>>, send: &Sender<News>) {
-    let mut last = Link::Waiting;
+    let (mut last, mut plugged) = (Link::Waiting, None);
     loop {
+        let seen = pc::plugged_phone();
+        if seen != plugged {
+            plugged = seen;
+            let _ = send.send(News::Plugged(seen));
+            ctx.request_repaint();
+        }
         let path = adb.lock().ok().and_then(|p| p.clone());
         let now = match adb::ensure_server(path.as_deref(), port).and_then(|()| adb::devices(port)) {
             Err(_) if path.is_none() => Link::NoAdb,
@@ -487,6 +504,9 @@ impl eframe::App for App {
 
 /// Hooks for the tests, which drive the real window without showing it.
 impl App {
+    pub fn alone(&self) -> bool {
+        self.link == Link::Nobody
+    }
     pub fn settled(&self) -> bool {
         self.device().is_some() && self.phone_space.is_some() && !self.found.values().any(|f| *f == Found::Looking)
     }

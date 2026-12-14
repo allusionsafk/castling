@@ -50,7 +50,7 @@ jobs:
       - name: Install Wine and make room
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends wine64
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends wine wine64
           df -h /
       - uses: reactivecircus/android-emulator-runner@v2
         with:

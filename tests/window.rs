@@ -22,10 +22,16 @@ struct Desk {
 
 impl Desk {
     fn new(name: &str, folders: bool) -> Self {
+        let mut desk = Self::open(name, folders, false);
+        desk.until("the phone to be read", App::settled);
+        desk
+    }
+    fn open(name: &str, folders: bool, absent: bool) -> Self {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&root);
         let fake = FakePhone::start(&root.join("sdcard"));
         fake.faults.free.store(60 * GIB, Ordering::SeqCst);
+        fake.faults.absent.store(absent, Ordering::SeqCst);
         fs::create_dir_all(root.join("pc/Summer 2026 footage")).unwrap();
         fs::create_dir_all(fake.sdcard.join("Film scans")).unwrap();
         fs::create_dir_all(fake.sdcard.join("DCIM")).unwrap();
@@ -42,7 +48,6 @@ impl Desk {
             desk.window.state_mut().add_pc_folder(&pc.join("Summer 2026 footage"));
             desk.window.state_mut().add_phone_folder("/sdcard/Film scans", &pc);
         }
-        desk.until("the phone to be read", App::settled);
         desk
     }
     fn until(&mut self, what: &str, done: impl Fn(&App) -> bool) {
@@ -145,6 +150,27 @@ fn measuring_speed_leaves_nothing_behind() {
     assert!(desk.sees("Last measured: "));
     let left: Vec<_> = fs::read_dir(&desk.fake.sdcard).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["DCIM", "Film scans"]);
+}
+
+#[test]
+fn the_guide_fits_the_phone_in_your_hand() {
+    let mut desk = Desk::open("window-guide", true, true);
+    desk.until("no phone", App::alone);
+    desk.press("Samsung");
+    assert!(desk.sees("Auto Blocker: turn it off") && desk.sees("turn on USB debugging") && desk.sees("Turn Auto Blocker back on"));
+    desk.picture("guide-samsung");
+    desk.press("Why not the normal file connection (MTP)?");
+    assert!(desk.sees("It can't check a copy on the phone"));
+    desk.picture("guide-mtp");
+    desk.press("Other Android");
+    assert!(desk.sees("tap Build number seven times") && !desk.sees("Auto Blocker"));
+    desk.picture("guide-android");
+    desk.press("iPhone");
+    assert!(desk.sees("Castling can't swap with an iPhone") && !desk.sees("turn on USB debugging"));
+    desk.picture("guide-iphone");
+    desk.fake.faults.absent.store(false, Ordering::SeqCst);
+    desk.until("the phone to be read", App::settled);
+    assert!(!desk.sees("iPhone") && desk.sees("← To PC: Film scans"), "a working phone needs no guide");
 }
 
 #[test]

@@ -273,6 +273,21 @@ fn the_speed_check_measures_both_ways_and_cleans_up() {
 }
 
 #[test]
+fn a_delete_list_cut_short_deletes_nothing() {
+    let world = World::new("cut-list", 1024);
+    let there = "/sdcard/names";
+    write(&world.fake.sdcard, "names/data1", b"keep me");
+    write(&world.fake.sdcard, "names/data10", b"copied already");
+    // Losing "0" and the final separator turns data10 into data1.
+    world.fake.faults.lost_input.store(2, Ordering::SeqCst);
+    assert!(world.phone.remove(there, &["data10".into()]).is_err());
+    world.fake.faults.lost_input.store(0, Ordering::SeqCst);
+    assert_eq!(read(&world.fake.sdcard.join("names")).len(), 2);
+    world.phone.remove(there, &["data10".into()]).unwrap();
+    assert_eq!(read(&world.fake.sdcard.join("names")).into_keys().collect::<Vec<_>>(), ["data1"]);
+}
+
+#[test]
 fn devices_are_listed_with_their_link_speed() {
     let w = World::new("devices", 1000);
     let found = castling::adb::devices(w.fake.port).unwrap();

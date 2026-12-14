@@ -24,6 +24,23 @@ pub fn link(ui: &mut Ui, text: &str, skin: Skin) -> Response {
     focus_ring(ui, &response);
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+/// One of a few, side by side. Returns whether it changed.
+pub fn choice<T: Copy + PartialEq>(ui: &mut Ui, options: &[(T, &str)], chosen: &mut T, skin: Skin) -> bool {
+    let before = *chosen;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (value, name) in options {
+            let on = *value == *chosen;
+            let (fill, ink) = if on { (skin.ink, skin.ground) } else { (Color32::TRANSPARENT, skin.ink) };
+            let response = styled(ui, name, fill, ink, Stroke::new(1.0, skin.line));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *name));
+            if response.clicked() {
+                *chosen = *value;
+            }
+        }
+    });
+    *chosen != before
+}
 pub fn focus_ring(ui: &Ui, response: &Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect.expand(3.0), 10, Stroke::new(2.0, AMBER), StrokeKind::Outside);

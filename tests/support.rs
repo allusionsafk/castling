@@ -24,6 +24,10 @@ pub struct Faults {
     pub free: AtomicU64,
     /// Bytes per second, for pictures of a believable transfer. Zero means flat out.
     pub throttle: AtomicU64,
+    /// Lose this many bytes from the end of a command's input, as when the cable is pulled while it is sent.
+    pub lost_input: AtomicU64,
+    /// No phone on the cable.
+    pub absent: AtomicBool,
 }
 
 pub struct FakePhone {
@@ -73,6 +77,7 @@ fn serve(mut stream: TcpStream, sdcard: &Path, faults: &Faults) -> std::io::Resu
     stream.set_nodelay(true)?;
     let first = request(&mut stream)?;
     match first.as_str() {
+        "host:devices-l" if faults.absent.load(Ordering::SeqCst) => return answer(&mut stream, ""),
         "host:devices-l" => return answer(&mut stream, "FAKE01 device product:x model:Demo_phone device:x transport_id:1\n"),
         "host:track-devices-proto-text" => return answer(&mut stream, "device {\n serial: \"FAKE01\"\n negotiated_speed: 5000\n}\n"),
         s if s.starts_with("host:transport:") => stream.write_all(b"OKAY")?,
@@ -185,20 +190,29 @@ fn shell(mut stream: TcpStream, script: &str, sdcard: &Path, faults: &Faults) ->
     // Through a file, because Windows command-line quoting would alter the script.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let file = std::env::temp_dir().join(format!("castling-fake-{}-{}.sh", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
-    fs::write(&file, format!("export PATH=/usr/bin:$PATH\n{script}\n"))?;
+    fs::write(&file, format!("export PATH=/usr/bin:$PATH TMPDIR=/tmp\n{script}\n"))?;
     let _cleanup = Cleanup(file.clone());
     let mut child = Command::new(sh()).arg(&file).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take();
     let mut reader = stream.try_clone()?;
+    let lost = faults.lost_input.load(Ordering::SeqCst) as usize;
     std::thread::spawn(move || {
         let mut head = [0; 5];
         while reader.read_exact(&mut head).is_ok() {
             let mut body = vec![0; u32::from_le_bytes(head[1..].try_into().unwrap()) as usize];
-            if head[0] == 3 || reader.read_exact(&mut body).is_err() {
+            if reader.read_exact(&mut body).is_err() {
                 break;
             }
-            if let Some(stdin) = &mut stdin {
-                let _ = stdin.write_all(&body);
+            // As on Android: 0 is input, 4 ends it, and anything else is ignored.
+            match (head[0], &mut stdin) {
+                (0, Some(pipe)) => {
+                    let _ = pipe.write_all(&body[..body.len().saturating_sub(lost)]);
+                    if lost > 0 {
+                        break;
+                    }
+                }
+                (4, _) => stdin = None,
+                _ => {}
             }
         }
     });

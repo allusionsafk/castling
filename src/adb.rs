@@ -223,7 +223,8 @@ impl Phone {
         const STDIN: u8 = 0;
         const STDOUT: u8 = 1;
         const STDERR: u8 = 2;
-        const EXIT: u8 = 3; // From us this means "stdin is finished".
+        const EXIT: u8 = 3;
+        const STDIN_ENDS: u8 = 4;
         let stream = self.open(&format!("shell,v2,raw:{script}"))?;
         // Writing and reading run side by side, so a long file list can't deadlock
         // against a long answer.
@@ -237,7 +238,7 @@ impl Phone {
                             let _ = writer.shutdown(std::net::Shutdown::Both);
                             return;
                         };
-                        packet[0] = if n == 0 { EXIT } else { STDIN };
+                        packet[0] = if n == 0 { STDIN_ENDS } else { STDIN };
                         packet[1..5].copy_from_slice(&(n as u32).to_le_bytes());
                         // The script may finish early and close; its exit code says why.
                         if writer.write_all(&packet[..5 + n]).is_err() || n == 0 {
@@ -405,7 +406,17 @@ impl Phone {
         if paths.is_empty() {
             return Ok(());
         }
-        self.run(&format!("cd {} && xargs -0 rm --", quote(root)), &names(paths)).map(drop)
+        // The phone checks that the whole list arrived first. If the cable were pulled while it was
+        // being sent, a name cut short could otherwise be the name of a different file.
+        let list = names(paths);
+        let script = format!(
+            "l=$(mktemp) || {{ cat >/dev/null; exit 9; }}; cat >\"$l\"; \
+             if [ \"$(stat -c %s \"$l\")\" = {} ] && cd {}; then xargs -0 rm -- <\"$l\"; r=$?; else echo 'the list was cut short' >&2; r=9; fi; \
+             rm -f \"$l\"; exit $r",
+            list.len(),
+            quote(root)
+        );
+        self.run(&script, &list).map(drop)
     }
 
     pub fn make_dirs(&self, root: &str, dirs: &[String]) -> Result<()> {
