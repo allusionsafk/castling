@@ -58,7 +58,8 @@ enum Job {
 enum News {
     Link(Link),
     Phone(String, Option<String>, Option<Space>),
-    Folder(Folder, Found),
+    /// The round of looking it belongs to, the folder, and where it was.
+    Folder(u64, Folder, Found),
     Planned(Result<Plan>),
     Ended(Result<Report>),
     Speed(Result<(f64, f64)>),
@@ -76,6 +77,8 @@ pub struct App {
     phone_name: Option<String>,
     phone_space: Option<Space>,
     found: BTreeMap<String, Found>,
+    /// Counts rounds of looking, so an answer from before the phone connected can't replace a newer one.
+    round: u64,
     /// Folders chosen to change sides.
     moving: BTreeSet<String>,
     job: Job,
@@ -112,6 +115,7 @@ impl App {
             phone_name: None,
             phone_space: None,
             found: BTreeMap::new(),
+            round: 0,
             moving: BTreeSet::new(),
             job: Job::Idle,
             worker: None,
@@ -181,13 +185,14 @@ impl App {
         if self.busy() || self.unfinished.is_some() {
             return;
         }
-        let phone = self.phone();
+        self.round += 1;
+        let (round, phone) = (self.round, self.phone());
         for folder in self.library.folders.clone() {
             self.found.insert(folder.name.clone(), Found::Looking);
             let (send, phone) = (self.send.clone(), phone.clone());
             std::thread::spawn(move || {
                 let found = find(phone.as_ref(), &folder).unwrap_or_else(|e| Found::Trouble(e.to_string()));
-                let _ = send.send(News::Folder(folder, found));
+                let _ = send.send(News::Folder(round, folder, found));
             });
         }
     }
@@ -223,7 +228,8 @@ impl App {
                         self.phone_space = space;
                     }
                 }
-                News::Folder(folder, found) => {
+                News::Folder(round, _, _) if round != self.round => {}
+                News::Folder(_, folder, found) => {
                     if let Found::At(seen) = found
                         && let Some(known) = self.library.folders.iter_mut().find(|f| f.name == folder.name && f.pc == folder.pc)
                         && known.last != Some(seen)
@@ -508,5 +514,28 @@ impl App {
     }
     pub fn trouble(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_answer_does_not_replace_a_newer_one() {
+        let state = std::env::temp_dir().join(format!("castling-late-{}", std::process::id()));
+        // Accepts and never answers, so the app neither sees a phone nor starts a real ADB.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, state.clone(), silent.local_addr().unwrap().port(), None);
+        let folder = Folder { name: "Film scans".into(), pc: state.join("Film scans"), phone: "/sdcard/Film scans".into(), last: None };
+        let there = Found::At(Seen { on: Side::Phone, bytes: 48, files: 12 });
+        app.look();
+        let (before, now) = (app.round - 1, app.round);
+        app.send.send(News::Folder(now, folder.clone(), there.clone())).unwrap();
+        app.send.send(News::Folder(before, folder, Found::Away)).unwrap();
+        app.listen(&ctx);
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(app.found["Film scans"] == there);
     }
 }
