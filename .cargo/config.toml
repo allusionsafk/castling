@@ -1,0 +1,3 @@
+# Builds the Microsoft C++ runtime in, so the app opens on a PC that doesn't have it installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

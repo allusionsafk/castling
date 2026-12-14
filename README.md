@@ -8,7 +8,9 @@ It is named after the one chess move where two pieces trade places.
 
 You have a 60 GB game on the laptop and another on the phone. You want them the other way round, and there isn't 60 GB free on either. Castling copies a piece, checks it, frees the space it came from, and repeats in both directions until the two folders have traded places.
 
-> **Status: preview.** The automated tests cover whole swaps, pauses and pulled cables against a simulated phone. On 14 December 2026 the device test below also passed on a Galaxy S26 Ultra, moving a 1.99 GB file each way, with the phone unlocked and then locked. A cable has not yet been pulled from a physical phone mid-swap, so there is no download yet. It deletes originals by design: keep a backup of anything you can't replace.
+**[Download the preview for Windows](https://github.com/allusionsafk/castling/releases)**
+
+> **Status: preview, tested on one phone.** On 14 December 2026, Castling swapped folders with a Galaxy S26 Ultra, including a 1.99 GB file each way. The cable was pulled three times mid-swap. Each time every file still had a complete copy, and the swap resumed and finished. Other phones are untested. Castling deletes originals by design: keep a backup of anything you can't replace.
 
 ## What you see
 
@@ -39,11 +41,12 @@ Games and other apps won't find a folder while it is on the phone. Bring it back
 
 You need Windows 10 or 11, an Android phone, a USB data cable and Google's free [platform-tools](https://developer.android.com/tools/releases/platform-tools). Castling doesn't include platform-tools, because Google's licence doesn't allow it.
 
-1. Connect the phone. Castling shows the steps for a Samsung, another Android phone or an iPhone, and recognises most phones by itself.
-2. On a Samsung, turn off Auto Blocker (Settings › Security and privacy). It blocks USB debugging.
-3. Tap Build number seven times (Settings › About phone, under Software information on a Samsung), then turn on USB debugging in Developer options.
-4. Unlock the phone and tap Allow.
-5. Add a folder on either side and send it across.
+1. Download the zip from [Releases](https://github.com/allusionsafk/castling/releases), extract it and open `Castling.exe`. There is no installer. The app is not code-signed, so Windows may warn you about it.
+2. Connect the phone. Castling shows the steps for a Samsung, another Android phone or an iPhone, and recognises most phones by itself.
+3. On a Samsung, turn off Auto Blocker (Settings › Security and privacy). It blocks USB debugging.
+4. Tap Build number seven times (Settings › About phone, under Software information on a Samsung), then turn on USB debugging in Developer options.
+5. Unlock the phone and tap Allow.
+6. Add a folder on either side and send it across.
 
 You can lock the phone during a swap. Leave the cable in.
 
@@ -61,7 +64,11 @@ Install [Rust](https://rustup.rs) 1.92 or later, then:
 cargo build --release
 ```
 
-The app is `target\release\Castling.exe`. It is not code-signed, so Windows may warn you about it.
+The app is `target\release\Castling.exe`. Downloads are built from this repository by [GitHub Actions](.github/workflows/release.yml). To check that yours was:
+
+```powershell
+gh attestation verify Castling.exe -R allusionsafk/castling
+```
 
 ## Test it
 
@@ -74,7 +81,13 @@ The tests run real swaps over real sockets against a simulated phone that execut
 To test on your own phone, using only folders the test makes itself:
 
 ```powershell
-cargo test --release --test device -- --ignored --nocapture
+cargo test --release --test device -- --ignored --nocapture a_real_device
+```
+
+To pull the cable yourself when it asks, and check that nothing was lost:
+
+```powershell
+cargo test --release --test device -- --ignored --nocapture a_pulled_cable
 ```
 
 ## Privacy

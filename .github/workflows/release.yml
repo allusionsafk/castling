@@ -1,0 +1,41 @@
+# Builds the download from the tagged source and leaves it as a draft, to be tested before anyone else can see it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked -- --test-threads=1
+      - run: cargo build --release --locked
+      - run: python tests/smoke.py target/release/Castling.exe
+      - name: Pack it
+        shell: bash
+        run: |
+          version=$(cargo pkgid | sed 's/.*[#@]//')
+          test "v$version" = "$GITHUB_REF_NAME"
+          mkdir pack
+          cp target/release/Castling.exe THIRD-PARTY.txt pack/
+          cp LICENSE pack/LICENSE.txt
+          cp assets/OFL-Archivo.txt pack/
+          (cd pack && 7z a -tzip -mx=9 "../Castling-$version-windows.zip" .)
+          sha256sum "Castling-$version-windows.zip" pack/Castling.exe
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            Castling-*-windows.zip
+            pack/Castling.exe
+      - run: gh release create "$env:GITHUB_REF_NAME" (Get-Item Castling-*-windows.zip) --draft --prerelease --verify-tag --title "Castling $env:GITHUB_REF_NAME (preview)" --notes "Draft"
+        env:
+          GH_TOKEN: ${{ github.token }}
