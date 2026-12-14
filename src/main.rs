@@ -24,7 +24,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default();
+    let mut graphics = eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    graphics.power_preference = wgpu::PowerPreference::LowPower;
     let options = eframe::NativeOptions {
+        wgpu_options: eframe::egui_wgpu::WgpuConfiguration { wgpu_setup: graphics.into(), ..Default::default() },
         viewport: egui::ViewportBuilder::default()
             .with_title("Castling")
             .with_icon(icon)
@@ -33,5 +36,13 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("Castling", options, Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, state, adb::port(), Some(lock))))))
+    let result = eframe::run_native(
+        "Castling",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::App::new(&cc.egui_ctx, state, adb::port(), Some(lock))))),
+    );
+    if let Err(e) = &result {
+        tell(&format!("Castling couldn't open its window.\n\n{e}"));
+    }
+    result
 }

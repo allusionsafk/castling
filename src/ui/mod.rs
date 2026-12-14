@@ -469,7 +469,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(if self.motion { 33 } else { 250 }));
         }
     }
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         if let Job::Running { meter, .. } | Job::Testing(meter) = &self.job {
             meter.pause();
             if let Some(worker) = self.worker.take() {
