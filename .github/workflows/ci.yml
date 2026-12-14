@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --release --locked -- --test-threads=1
+      - name: Build the app
+        run: cargo build --release --locked
+      - name: Open and close it
+        run: python tests/smoke.py target/release/Castling.exe
+      - name: Build the device test
+        shell: bash
+        run: |
+          exe=$(cargo test --release --locked --test device --no-run --message-format=json | jq -r 'select(.target.name == "device") | .executable // empty' | tail -1)
+          mkdir out && cp "$exe" out/device.exe
+      - uses: actions/upload-artifact@v5
+        with:
+          name: device-test
+          path: out/device.exe
+          retention-days: 3
+
+  # The same engine against a real Android system. The test is a Windows program, so it runs under Wine.
+  android:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: device-test
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Install Wine and make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends wine64
+          df -h /
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disk-size: 14G
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: WINEDEBUG=-all wine device.exe --ignored --nocapture

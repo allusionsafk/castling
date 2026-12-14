@@ -1,0 +1,38 @@
+[package]
+name = "castling"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Swap large folders between a Windows PC and an Android phone, even when neither has room for both."
+license = "MIT"
+repository = "https://github.com/allusionsafk/castling"
+authors = ["ALLUSIONS"]
+publish = false
+
+[lib]
+name = "castling"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Castling"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+rfd = { version = "0.18", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", features = ["wgpu", "eframe"] }
+
+[profile.release]
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 1
