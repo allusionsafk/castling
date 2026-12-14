@@ -27,6 +27,21 @@ fn noise(seed: u64, bytes: u64) -> Vec<u8> {
         .take(bytes as usize)
         .collect()
 }
+/// An emulator can drop its connection. A real phone on a cable should not, so none is allowed there.
+fn reconnecting<T>(mut work: impl FnMut() -> Result<T, Fail>) -> Result<T, Fail> {
+    let mut spare: u32 = std::env::var("CASTLING_DEVICE_RECONNECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    loop {
+        match work() {
+            Err(Fail::Disconnected(why)) if spare > 0 => {
+                spare -= 1;
+                println!("  connection lost, trying again: {why}");
+                let ready = |_: &u32| adb::devices(adb::port()).is_ok_and(|d| d.iter().any(|d| d.state == State::Ready));
+                (0..60).inspect(|_| std::thread::sleep(Duration::from_secs(1))).find(ready).expect("the device did not come back");
+            }
+            other => return other,
+        }
+    }
+}
 fn fill(root: &Path, seed: u64, big: u64) {
     let put = |path: &str, bytes: &[u8]| {
         let path = root.join(path);
@@ -104,19 +119,7 @@ impl Bench {
                     meter.pause();
                 });
             }
-            // An emulator can drop its connection. A real phone on a cable should not, so none is allowed there.
-            let mut spare: u32 = std::env::var("CASTLING_DEVICE_RECONNECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-            loop {
-                match engine::run(&self.phone, &self.state, &meter) {
-                    Err(Fail::Disconnected(why)) if spare > 0 => {
-                        spare -= 1;
-                        println!("  connection lost, resuming: {why}");
-                        let ready = |_: &u32| adb::devices(adb::port()).is_ok_and(|d| d.iter().any(|d| d.state == State::Ready));
-                        (0..60).inspect(|_| std::thread::sleep(Duration::from_secs(1))).find(ready).expect("the device did not come back");
-                    }
-                    other => break other,
-                }
-            }
+            reconnecting(|| engine::run(&self.phone, &self.state, &meter))
         });
         let v = meter.view();
         let pace = |s: Option<f64>| s.map_or("-".into(), speed);
@@ -140,7 +143,7 @@ fn a_real_device_swaps_pauses_resumes_and_returns_every_byte() {
     let (bench, megabytes) = Bench::open();
     let before = (fingerprints(&bench.a.pc), fingerprints(&bench.b.pc));
 
-    let (up, down) = engine::speed_check(&bench.phone, &Meter::new(None), megabytes * MIB).unwrap();
+    let (up, down) = reconnecting(|| engine::speed_check(&bench.phone, &Meter::new(None), megabytes * MIB)).unwrap();
     println!("speed check: {} to the device, {} back", speed(up), speed(down));
 
     // Beta goes over first, so the main event is a true two-way swap.
