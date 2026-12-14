@@ -67,7 +67,19 @@ impl Bench {
                     meter.pause();
                 });
             }
-            engine::run(&self.phone, &self.state, &meter)
+            // An emulator can drop its connection. A real phone on a cable should not, so none is allowed there.
+            let mut spare: u32 = std::env::var("CASTLING_DEVICE_RECONNECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            loop {
+                match engine::run(&self.phone, &self.state, &meter) {
+                    Err(Fail::Disconnected(why)) if spare > 0 => {
+                        spare -= 1;
+                        println!("  connection lost, resuming: {why}");
+                        let ready = |_: &u32| adb::devices(adb::port()).is_ok_and(|d| d.iter().any(|d| d.state == State::Ready));
+                        (0..60).inspect(|_| std::thread::sleep(Duration::from_secs(1))).find(ready).expect("the device did not come back");
+                    }
+                    other => break other,
+                }
+            }
         });
         let v = meter.view();
         let pace = |s: Option<f64>| s.map_or("-".into(), speed);
