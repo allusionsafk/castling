@@ -236,6 +236,13 @@ fn files_added_or_edited_mid_swap_are_respected() {
     assert!(w.run().is_err());
     write(&w.a.pc, "new save.dat", b"written while paused");
     write(&w.a.pc, "game.bin", &body(9, 4_000_000));
+    let partial = w.on_phone(&w.a).join("game.bin");
+    if partial.exists() && partial.metadata().unwrap().len() > 0 {
+        let previous = fs::read(&partial).unwrap();
+        assert!(w.run().is_err());
+        assert_eq!(fs::read(&partial).unwrap(), previous);
+        fs::rename(&partial, w.root.join("saved-partial")).unwrap();
+    }
     let report = w.run().unwrap();
     assert_eq!(fs::read(w.on_phone(&w.a).join("game.bin")).unwrap(), body(9, 4_000_000));
     assert_eq!(fs::read(w.a.pc.join("new save.dat")).unwrap(), b"written while paused");
@@ -293,4 +300,28 @@ fn devices_are_listed_with_their_link_speed() {
     let found = castling::adb::devices(w.fake.port).unwrap();
     assert_eq!((found[0].model.as_str(), found[0].link_mbps), ("Demo phone", Some(5000)));
     assert_eq!(w.phone.list("/sdcard").unwrap(), ["Beta", "Photos"]);
+}
+
+#[test]
+fn missing_on_both_sides_retains_the_journal() {
+    let w = World::new("missing-both", 1000);
+    w.begin();
+    fs::remove_file(w.a.pc.join("game.bin")).unwrap();
+    assert!(w.run().unwrap_err().to_string().contains("missing from both"));
+    assert!(engine::Journal::load(&w.state).unwrap().is_some());
+}
+
+#[test]
+fn reversal_preserves_an_independently_replaced_destination() {
+    let w = World::new("conflicting-reversal", 5_000_000);
+    w.begin();
+    w.fake.faults.cut_after.store(2_000_000, Ordering::SeqCst);
+    assert!(w.run().is_err());
+    let destination = w.on_phone(&w.a);
+    write(&destination, "game.bin", &body(8, 5_000_000));
+    assert!(engine::turn_back(&w.phone, &w.state).is_err());
+    assert!(w.run().is_err());
+    assert_eq!(fs::read(destination.join("game.bin")).unwrap(), body(8, 5_000_000));
+    assert_eq!(fs::read(w.a.pc.join("game.bin")).unwrap(), body(1, 5_000_000));
+    assert!(engine::Journal::load(&w.state).unwrap().is_some());
 }
