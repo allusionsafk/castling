@@ -178,10 +178,17 @@ fn a_large_file_continues_where_it_stopped() {
 }
 
 #[test]
-fn a_damaged_copy_is_caught_and_sent_again() {
+fn a_damaged_copy_is_preserved_until_moved_aside() {
     let w = World::new("corrupt", 5_000_000);
     w.begin();
     w.fake.faults.corrupt_next.store(true, Ordering::SeqCst);
+    assert!(w.run().unwrap_err().to_string().contains("Recovery required"));
+    w.nothing_lost();
+    let destination = w.on_phone(&w.a);
+    let files = read(&destination);
+    let damaged = files.iter().find(|(path, data)| w.before.get(*path) != Some(*data)).unwrap().0;
+    assert!(engine::turn_back(&w.phone, &w.state).is_err());
+    fs::rename(destination.join(damaged), w.root.join("saved-conflict")).unwrap();
     w.run().unwrap();
     w.swapped();
 }
