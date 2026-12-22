@@ -248,12 +248,14 @@ pub fn turn_back(phone: &Phone, state: &Path) -> Result<()> {
         }
         let drop: Vec<String> = copies.keys().filter(|p| originals.contains_key(*p)).cloned().collect();
 
+        // Whichever side is the PC's stays still until the other is removed.
+        let mut held = hold(&item.folder, &drop, if item.to == Side::Pc { pc::Held::original } else { pc::Held::copy })?;
         for path in &drop {
             ensure(prefix_matches(phone, &item.folder, path, item.to, originals[path].bytes, copies[path].bytes)?, || {
                 format!("Recovery required. {path} differs. Preserve the destination elsewhere before reversing.")
             })?;
         }
-        remove(phone, &item.folder, item.to, &drop)?;
+        remove(phone, &item.folder, item.to, &drop, &mut held)?;
         step.batch = None;
         step.save(state)?;
     }
@@ -281,11 +283,26 @@ fn prefix_matches(phone: &Phone, folder: &Folder, path: &str, to: Side, original
     Ok(remote == Some(format!("{:x}", hash.finalize())))
 }
 
-fn remove(phone: &Phone, folder: &Folder, side: Side, paths: &[String]) -> Result<()> {
+/// PC files that nothing else can change while they are compared and released.
+type HeldFiles = BTreeMap<String, pc::Held>;
+
+fn hold(folder: &Folder, paths: &[String], open: fn(&Path) -> Result<pc::Held>) -> Result<HeldFiles> {
+    let busy = |p: &str, e: Fail| {
+        Fail::Other(format!(
+            "Windows won't let Castling hold {p} still because it is in use or protected. Close {}, then choose Resume. ({e})",
+            folder.name
+        ))
+    };
+    paths.iter().map(|p| Ok((p.clone(), open(&pc::locate(&folder.pc, p)?).map_err(|e| busy(p, e))?))).collect()
+}
+
+/// Deletes from one side. On the PC, only files held since before they were compared.
+fn remove(phone: &Phone, folder: &Folder, side: Side, paths: &[String], held: &mut HeldFiles) -> Result<()> {
     match side {
         Side::Phone => phone.remove(&folder.phone, paths),
         Side::Pc => paths.iter().try_for_each(|p| {
-            pc::remove(&pc::locate(&folder.pc, p)?).map_err(|e| {
+            let file = held.remove(p).ok_or_else(|| Fail::Other(format!("Recovery required. {p} was not held while it was checked.")))?;
+            file.remove().map_err(|e| {
                 Fail::Other(format!("Windows kept {p} because it is in use or protected. Close {}, then choose Resume. ({e})", folder.name))
             })
         }),
@@ -446,8 +463,12 @@ impl Run<'_> {
                 })?;
             }
 
-            // A file edited since the step began is simply copied as it is now.
+            // From here until they are deleted, PC originals can be read by others but not changed.
             let present: Vec<String> = paths.iter().filter(|p| originals.contains_key(*p)).cloned().collect();
+            let mut held = if from == Side::Pc { hold(folder, &present, pc::Held::original)? } else { HeldFiles::new() };
+            let originals = if from == Side::Pc { stat(self.phone, folder, from, &paths)? } else { originals };
+
+            // A file edited since the step began is simply copied as it is now.
             let changed: BTreeSet<&String> = present.iter().filter(|p| originals[*p] != batch.files[*p]).collect();
             if !changed.is_empty() {
                 let current = self.step.batch.as_mut().unwrap();
@@ -470,8 +491,10 @@ impl Run<'_> {
             }
 
             self.meter.enter(Phase::Checking);
-            if from == Side::Pc {
-                self.phone.flush()?;
+            match from {
+                Side::Pc => self.phone.flush()?,
+                // What is hashed next is what stays on the PC once the phone's originals go.
+                Side::Phone => held = hold(folder, &present, pc::Held::copy)?,
             }
             let on_phone = |path: &str| self.meter.checked(originals.get(path).map_or(0, |e| e.bytes));
             let (pc_side, phone_side) = std::thread::scope(|scope| {
@@ -503,15 +526,15 @@ impl Run<'_> {
             self.step.save(self.state)?;
 
             self.meter.enter(Phase::Releasing);
-            // Receipts may take time to persist. Refuse release if either side changed meanwhile.
-            let local = self.pc_hashes(folder, &good)?;
+            // Receipts may take time to persist. The PC's files have been held still since before they were
+            // hashed. Nothing can hold the phone's, so they are read again.
             let remote = self.phone.hashes(&folder.phone, &good, &|_| self.meter.checkpoint())?;
             for path in &good {
-                ensure(local.get(path) == sent.get(path) && remote.get(path) == sent.get(path), || {
+                ensure(held.contains_key(path) && remote.get(path) == sent.get(path), || {
                     format!("Recovery required. {path} changed before removal. Both copies were kept.")
                 })?;
             }
-            remove(self.phone, folder, from, &good)?;
+            remove(self.phone, folder, from, &good, &mut held)?;
             bytes += good.iter().map(|p| originals[p].bytes).sum::<u64>();
             files += good.len();
         }

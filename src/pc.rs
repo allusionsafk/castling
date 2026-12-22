@@ -10,16 +10,22 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
     CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CR_SUCCESS,
 };
+use windows_sys::Win32::Foundation::GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    MoveFileExW,
+    DELETE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    FILE_WRITE_ATTRIBUTES, FileDispositionInfo, GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+
+/// What Windows says when another program has the file open.
+const SHARING_VIOLATION: i32 = 32;
 
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
@@ -210,7 +216,6 @@ pub fn stat(root: &Path, paths: &[String]) -> Result<Files> {
 
 /// Finds a file another program is using, which is how a running game shows itself.
 pub fn in_use(root: &Path, files: &Files) -> Result<Option<String>> {
-    const SHARING_VIOLATION: i32 = 32;
     for path in files.keys() {
         if let Err(e) = OpenOptions::new().read(true).share_mode(0).open(locate(root, path)?)
             && e.raw_os_error() == Some(SHARING_VIOLATION)
@@ -243,17 +248,65 @@ pub fn settle(file: &File, modified: u64) -> Result<()> {
     Ok(file.sync_all()?)
 }
 
-/// Deletes exactly this file. Callers must already hold a verified copy of it.
-pub fn remove(path: &Path) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0
-    {
-        let mut permissions = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // Windows: just clears the attribute.
-        permissions.set_readonly(false);
-        fs::set_permissions(path, permissions)?;
+/// A file that no other program can change, rename or delete until this is dropped.
+///
+/// What was hashed is therefore still what is there when an original is released. Others
+/// may keep reading it.
+#[derive(Debug)]
+pub struct Held(File);
+impl Held {
+    /// Holds an original that may be deleted later, so a refusal comes before any copying.
+    pub fn original(path: &Path) -> Result<Self> {
+        Self::open(path, GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES)
     }
-    Ok(fs::remove_file(path)?)
+    /// Holds a finished copy while its original is released.
+    pub fn copy(path: &Path) -> Result<Self> {
+        Self::open(path, GENERIC_READ)
+    }
+    fn open(path: &Path, access: u32) -> Result<Self> {
+        let mut tries = 0;
+        loop {
+            let opened = OpenOptions::new()
+                .access_mode(access)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT) // Never the far end of a link.
+                .open(path);
+            match opened {
+                Ok(file) => {
+                    let link = file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                    ensure(!link, || format!("{} is a link or an online-only file. Castling only moves real files.", path.display()))?;
+                    return Ok(Self(file));
+                }
+                // Virus scanners and thumbnailers hold new files for a moment.
+                Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) && tries < 20 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    /// Deletes exactly the file being held. Callers must already have a verified copy of it.
+    pub fn remove(self) -> io::Result<()> {
+        let meta = self.0.metadata()?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_READONLY != 0 {
+            let mut permissions = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)] // Windows: just clears the attribute.
+            permissions.set_readonly(false);
+            self.0.set_permissions(permissions)?;
+        }
+        let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open for deletion, and the structure outlives the call.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                self.0.as_raw_handle(),
+                FileDispositionInfo,
+                std::ptr::from_ref(&gone).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        if done == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
 }
 
 /// Removes folders that are already empty, deepest first.
@@ -297,6 +350,38 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_file_can_be_read_but_not_changed_until_it_is_gone() {
+        let dir = std::env::temp_dir().join(format!("castling-held-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("save.dat");
+        fs::write(&path, b"progress").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        for open in [Held::copy as fn(&Path) -> Result<Held>, Held::original] {
+            let held = open(&path).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"progress");
+            assert!(OpenOptions::new().append(true).open(&path).is_err());
+            assert!(fs::rename(&path, dir.join("moved")).is_err());
+            assert!(fs::remove_file(&path).is_err());
+            drop(held);
+        }
+        Held::original(&path).unwrap().remove().unwrap();
+        assert!(!path.exists());
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_open_for_writing_elsewhere_cannot_be_held() {
+        let path = std::env::temp_dir().join(format!("castling-writer-{}", std::process::id()));
+        let writer = File::create(&path).unwrap();
+        assert!(Held::original(&path).is_err());
+        drop(writer);
+        drop(Held::original(&path).unwrap());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn phones_are_told_apart_by_their_usb_maker() {

@@ -26,6 +26,10 @@ pub struct Faults {
     pub throttle: AtomicU64,
     /// Lose this many bytes from the end of a command's input, as when the cable is pulled while it is sent.
     pub lost_input: AtomicU64,
+    /// Counts down once per command or transfer session; the one that reaches zero is cut. Negative means never.
+    pub cut_request: AtomicI64,
+    /// Cut that command after it has run, so that only its answer is lost.
+    pub cut_answer: AtomicBool,
     /// No phone on the cable.
     pub absent: AtomicBool,
 }
@@ -49,7 +53,7 @@ impl FakePhone {
     pub fn start(sdcard: &Path) -> Self {
         fs::create_dir_all(sdcard).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let faults = Arc::new(Faults { cut_after: AtomicI64::new(-1), ..Default::default() });
+        let faults = Arc::new(Faults { cut_after: AtomicI64::new(-1), cut_request: AtomicI64::new(-1), ..Default::default() });
         let phone = Self { port: listener.local_addr().unwrap().port(), sdcard: sdcard.to_owned(), faults: faults.clone() };
         let sdcard = sdcard.to_owned();
         std::thread::spawn(move || {
@@ -85,10 +89,16 @@ fn serve(mut stream: TcpStream, sdcard: &Path, faults: &Faults) -> std::io::Resu
     }
     let service = request(&mut stream)?;
     stream.write_all(b"OKAY")?;
+    let left = faults.cut_request.load(Ordering::SeqCst);
+    let cut = left >= 0 && faults.cut_request.fetch_sub(1, Ordering::SeqCst) == 0;
+    let answered = !cut || faults.cut_answer.load(Ordering::SeqCst);
+    if cut && !answered {
+        return unplugged(&stream, faults);
+    }
     if service == "sync:" {
-        sync(stream, sdcard, faults)
+        if cut { unplugged(&stream, faults) } else { sync(stream, sdcard, faults) }
     } else {
-        shell(stream, service.strip_prefix("shell,v2,raw:").unwrap(), sdcard, faults)
+        shell(stream, service.strip_prefix("shell,v2,raw:").unwrap(), sdcard, faults, cut)
     }
 }
 
@@ -169,7 +179,7 @@ fn sync(mut stream: TcpStream, sdcard: &Path, faults: &Faults) -> std::io::Resul
     }
 }
 
-fn shell(mut stream: TcpStream, script: &str, sdcard: &Path, faults: &Faults) -> std::io::Result<()> {
+fn shell(mut stream: TcpStream, script: &str, sdcard: &Path, faults: &Faults, mute: bool) -> std::io::Result<()> {
     let packet = |id: u8, body: &[u8]| [&[id][..], &(body.len() as u32).to_le_bytes(), body].concat();
     let free = faults.free.load(Ordering::SeqCst);
     if script == "df -k /sdcard" && free > 0 {
@@ -229,10 +239,16 @@ fn shell(mut stream: TcpStream, script: &str, sdcard: &Path, faults: &Faults) ->
         if n == 0 {
             break;
         }
-        stream.write_all(&packet(1, &body[..n]))?;
+        if !mute {
+            stream.write_all(&packet(1, &body[..n]))?;
+        }
     }
-    stream.write_all(&packet(2, &errors.join().unwrap()))?;
+    let problems = errors.join().unwrap();
     let code = child.wait()?.code().unwrap_or(1) as u8;
+    if mute {
+        return unplugged(&stream, faults); // It ran; only the answer is lost.
+    }
+    stream.write_all(&packet(2, &problems))?;
     stream.write_all(&packet(3, &[code]))
 }
 
