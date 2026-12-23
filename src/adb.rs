@@ -372,6 +372,15 @@ impl Phone {
         Ok(files)
     }
 
+    pub fn prefix_hash(&self, root: &str, path: &str, bytes: u64) -> Result<String> {
+        check_remote(root, path)?;
+        let name = quote(&format!("{root}/{path}"));
+        let out = self.run(&format!("head -c {bytes} {name} | sha256sum"), b"")?;
+        let hash = out.split_whitespace().next().unwrap_or("");
+        ensure(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), || "Cannot verify the partial file.".into())?;
+        Ok(hash.to_ascii_lowercase())
+    }
+
     /// SHA-256 on the phone itself. `done` hears about each finished file.
     pub fn hashes(&self, root: &str, paths: &[String], done: &dyn Fn(&str) -> Result<()>) -> Result<Hashes> {
         let mut out = Hashes::new();

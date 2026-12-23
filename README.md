@@ -8,7 +8,9 @@ It is named after the one chess move where two pieces trade places.
 
 You have a 60 GB game on the laptop and another on the phone. You want them the other way round, and there isn't 60 GB free on either. Castling copies a piece, checks it, frees the space it came from, and repeats in both directions until the two folders have traded places.
 
-**[Download the preview for Windows](https://github.com/allusionsafk/castling/releases)**
+**Before you start** back up both folders and close programs using them. A swap deletes originals after copy checks. The planner reserves 10 GiB on the PC and 5 GiB on the phone, plus working space for an eligible file.
+
+**[Download the preview for Windows](https://github.com/allusionsafk/castling/releases/tag/v0.1.0)**
 
 > **Status: preview, tested on one phone.** On 14 December 2026, Castling swapped folders with a Galaxy S26 Ultra, including a 1.99 GB file each way. The cable was pulled three times mid-swap. Each time every file still had a complete copy, and the swap resumed and finished. Other phones are untested. Castling deletes originals by design: keep a backup of anything you can't replace.
 
@@ -25,11 +27,14 @@ These pictures show the real app with pretend folders and a simulated phone. The
 ## How your files are protected
 
 - An original is deleted only after its copy has been read back on the other device and its SHA-256 matches.
-- Before deleting anything, Castling writes a receipt to disk. If the cable, the app or the power goes, it picks up from there.
+- Before deleting anything, Castling writes a receipt to disk. Receipts help with interrupted transfers. Power-loss recovery has not been qualified.
 - It works in small pieces of about 1 GB, so most of your data is untouched at any moment.
-- **Put everything back** reverses an unfinished swap.
-- It stops if a file changes mid-swap, if the destination already holds files, if a program has a file open, or if a different phone is connected.
-- It leaves 10 GB free on the PC and 5 GB on the phone.
+- **Put everything back** attempts to reverse an unfinished swap. Recovery can stop if either copy is missing or different. Preserve both folders and the recovery records.
+- A resumed transfer can recopy some edits. Concurrent changes are unsupported. Keep the same phone connected.
+
+### Recovery changes under review
+
+The development branch checks interrupted copies against the original before resuming. A mismatch stops the swap. Keep both versions, save a separate backup and move the conflicting destination outside both swap folders before resuming. If both versions are missing, restore from backup first. These checks are absent from preview 0.1.0.
 
 ## What it doesn't keep
 

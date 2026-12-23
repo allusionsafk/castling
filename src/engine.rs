@@ -1,9 +1,8 @@
 //! Moves folders in small verified steps.
 //!
 //! Each step copies a batch, reads the copy back on the receiving device, compares
-//! SHA-256, writes the result to disk, and only then deletes those originals. Any
-//! failure, unplugged cable or power cut leaves at least one complete copy of
-//! every file, and the same swap can be resumed or turned back.
+//! SHA-256, writes the result to disk, and only then deletes those originals. Recovery stops
+//! when the saved evidence no longer agrees with the files.
 
 use crate::adb::{Phone, Space};
 use crate::error::{Fail, Result, ensure, fail};
@@ -13,14 +12,14 @@ use crate::model::{Files, Folder, Hashes, MIB, Side, Tree, check_phone_root, che
 use crate::pc;
 use crate::plan::{self, PC_RESERVE, PHONE_RESERVE, Room, Verdict, Work};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Files smaller than this are simply sent again after an interruption.
 const RESUME_FROM: u64 = 64 * MIB;
-const ATTEMPTS: usize = 3;
 
 /// What was agreed when the swap started. Written once.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -222,12 +221,38 @@ pub fn turn_back(phone: &Phone, state: &Path) -> Result<()> {
     ensure(journal.serial == phone.serial, || "Connect the phone this swap was started with.".into())?;
     let mut step = Step::load(state)?;
     if let Some(batch) = &step.batch {
-        // Copies in this batch are ours. Drop one only where its original is still there.
-        let item = &journal.items[batch.item];
+        // A matching path alone is insufficient evidence for removing a destination.
+        let item = journal.items.get(batch.item).ok_or(Fail::Other("Recovery required. Invalid batch.".into()))?;
+        ensure(batch.files.keys().all(|p| item.files.contains_key(p)), || "Recovery required. Unexpected batch path.".into())?;
         let paths: Vec<String> = batch.files.keys().cloned().collect();
         let originals = stat(phone, &item.folder, item.to.other(), &paths)?;
         let copies = stat(phone, &item.folder, item.to, &paths)?;
-        let drop: Vec<String> = copies.into_keys().filter(|p| originals.contains_key(p)).collect();
+        // A sole surviving copy must still agree with a durable receipt before changing direction.
+        let sole: Vec<_> = paths.iter().filter(|p| !originals.contains_key(*p)).cloned().collect();
+        for path in &sole {
+            ensure(copies.contains_key(path) && batch.verified.contains_key(path), || {
+                format!("Recovery required. Missing receipt or copy for {path}.")
+            })?;
+        }
+        if !sole.is_empty() {
+            let hashes = match item.to {
+                Side::Phone => phone.hashes(&item.folder.phone, &sole, &|_| Ok(()))?,
+                Side::Pc => sole
+                    .iter()
+                    .map(|p| Ok((p.clone(), pc::hash(&pc::locate(&item.folder.pc, p)?, &|_| Ok(()))?)))
+                    .collect::<Result<Hashes>>()?,
+            };
+            for path in &sole {
+                ensure(hashes.get(path) == batch.verified.get(path), || format!("Recovery required. {path} changed after verification."))?;
+            }
+        }
+        let drop: Vec<String> = copies.keys().filter(|p| originals.contains_key(*p)).cloned().collect();
+
+        for path in &drop {
+            ensure(prefix_matches(phone, &item.folder, path, item.to, originals[path].bytes, copies[path].bytes)?, || {
+                format!("Recovery required. {path} differs. Preserve the destination elsewhere before reversing.")
+            })?;
+        }
         remove(phone, &item.folder, item.to, &drop)?;
         step.batch = None;
         step.save(state)?;
@@ -236,6 +261,24 @@ pub fn turn_back(phone: &Phone, state: &Path) -> Result<()> {
         item.to = item.to.other();
     }
     pc::save(&Journal::path(state), &journal)
+}
+
+// Compare exactly the bytes already written, including short interrupted copies.
+fn prefix_matches(phone: &Phone, folder: &Folder, path: &str, to: Side, original: u64, copied: u64) -> Result<bool> {
+    if copied > original {
+        return Ok(false);
+    }
+    let local = pc::locate(&folder.pc, path)?;
+    let mut hash = Sha256::new();
+    if std::io::copy(&mut File::open(local)?.take(copied), &mut hash)? != copied {
+        return Ok(false);
+    }
+    let remote = if to == Side::Phone {
+        phone.hashes(&folder.phone, &[path.to_owned()], &|_| Ok(()))?.remove(path)
+    } else {
+        Some(phone.prefix_hash(&folder.phone, path, copied)?)
+    };
+    Ok(remote == Some(format!("{:x}", hash.finalize())))
 }
 
 fn remove(phone: &Phone, folder: &Folder, side: Side, paths: &[String]) -> Result<()> {
@@ -262,6 +305,11 @@ pub fn run(phone: &Phone, state: &Path, meter: &Meter) -> Result<Report> {
     ensure(journal.serial == phone.serial, || "Connect the phone this swap was started with.".into())?;
     let _awake = pc::Awake::new();
     let mut run = Run { phone, state, meter, step: Step::load(state)? };
+    if let Some(batch) = &run.step.batch {
+        ensure(journal.items.get(batch.item).is_some_and(|i| batch.files.keys().all(|p| i.files.contains_key(p))), || {
+            "Recovery required. Invalid batch.".into()
+        })?;
+    }
     let drives = drives(journal.items.iter().map(|i| &i.folder));
     let mut work = run.reconcile(&journal, &drives)?;
     let left: usize = work.iter().map(|w| w.files.len()).sum();
@@ -286,15 +334,8 @@ pub fn run(phone: &Phone, state: &Path, meter: &Meter) -> Result<Report> {
                 return fail("Neither device has room for the next file. Free some space, then choose Resume.");
             };
             let files = stat(phone, &journal.items[item].folder, work[item].from, &paths)?;
-            for path in paths.iter().filter(|p| !files.contains_key(*p)) {
-                work[item].files.remove(path);
-                run.note(format!(
-                    "{path} disappeared from {} during the swap. Castling did not delete it.",
-                    journal.items[item].folder.name
-                ));
-            }
-            if files.is_empty() {
-                continue;
+            if let Some(path) = paths.iter().find(|p| !files.contains_key(*p)) {
+                return fail(format!("Recovery required. {path} disappeared before copying. Restore it before resuming."));
             }
             run.step.batch = Some(Batch { item, files, verified: Hashes::new() });
             run.step.save(state)?;
@@ -358,7 +399,6 @@ impl Run<'_> {
             let source = scan(self.phone, &item.folder, item.to.other())?.files;
             let target = scan(self.phone, &item.folder, item.to)?.files;
             let mut files = Files::new();
-            let mut lost = Vec::new();
             for path in item.files.keys() {
                 let ours = batch.is_some_and(|b| b.files.contains_key(path));
                 match (source.get(path), target.get(path)) {
@@ -369,11 +409,8 @@ impl Run<'_> {
                         files.insert(path.clone(), *entry);
                     }
                     (None, Some(_)) => {}
-                    (None, None) => lost.push(path.clone()),
+                    (None, None) => return fail(format!("Recovery required. {path} is missing from both devices. Restore a backup.")),
                 }
-            }
-            for path in lost {
-                self.note(format!("{path} is missing from both devices. Castling did not delete it."));
             }
             all.push(Work { from: item.to.other(), drive: drive_of(drives, &item.folder), files });
         }
@@ -385,7 +422,7 @@ impl Run<'_> {
         let from = item.to.other();
         let folder = &item.folder;
         let (mut bytes, mut files) = (0, 0);
-        for attempt in 1..=ATTEMPTS {
+        'verify: {
             let batch = self.step.batch.clone().ok_or(Fail::Other("The saved step is missing.".into()))?;
             let paths: Vec<String> = batch.files.keys().cloned().collect();
             let originals = stat(self.phone, folder, from, &paths)?;
@@ -396,17 +433,17 @@ impl Run<'_> {
             let gone: Vec<String> = paths.iter().filter(|p| !originals.contains_key(*p)).cloned().collect();
             let (receipts, strays): (Vec<_>, Vec<_>) =
                 gone.into_iter().partition(|p| batch.verified.contains_key(p) && copies.contains_key(p));
-            for path in strays {
-                self.note(format!("{path} disappeared from {} during the swap. Castling did not delete it.", folder.name));
+            if let Some(path) = strays.first() {
+                return fail(format!("Recovery required. {path} has no original and verified copy pair. Keep both folders."));
             }
             let rechecked = match item.to {
                 Side::Phone => self.phone.hashes(&folder.phone, &receipts, &|_| self.meter.checkpoint())?,
                 Side::Pc => self.pc_hashes(folder, &receipts)?,
             };
-            for (path, hash) in &rechecked {
-                if batch.verified.get(path) != Some(hash) {
-                    self.note(format!("{path} changed after it was moved and checked."));
-                }
+            for path in &receipts {
+                ensure(rechecked.get(path) == batch.verified.get(path), || {
+                    format!("Recovery required. {path} changed after verification. Keep both folders.")
+                })?;
             }
 
             // A file edited since the step began is simply copied as it is now.
@@ -420,9 +457,16 @@ impl Run<'_> {
                 self.step.save(self.state)?;
             }
 
+            for path in &present {
+                if let Some(copy) = copies.get(path) {
+                    ensure(prefix_matches(self.phone, folder, path, item.to, originals[path].bytes, copy.bytes)?, || {
+                        format!("Recovery required. {path} differs from the original. Move the conflicting copy aside.")
+                    })?;
+                }
+            }
             let mut sent = self.copy(folder, from, &present, &originals, &copies, &changed)?;
             if present.is_empty() {
-                break;
+                break 'verify;
             }
 
             self.meter.enter(Phase::Checking);
@@ -441,8 +485,17 @@ impl Run<'_> {
             sent.extend(pc_side?);
             let phone_side = phone_side?;
             let after = stat(self.phone, folder, from, &present)?;
-            let good: Vec<String> =
-                present.iter().filter(|p| sent.get(*p) == phone_side.get(*p) && after.get(*p) == originals.get(*p)).cloned().collect();
+            let good: Vec<String> = present
+                .iter()
+                .filter(|p| sent.contains_key(*p) && sent.get(*p) == phone_side.get(*p) && after.get(*p) == originals.get(*p))
+                .cloned()
+                .collect();
+
+            if let Some(path) = present.iter().find(|p| !good.contains(p)) {
+                return fail(format!(
+                    "Recovery required. {path} did not match. Move the destination copy to a separate safe folder before resuming."
+                ));
+            }
 
             // Write the receipts down before deleting anything.
             let current = self.step.batch.as_mut().unwrap();
@@ -450,22 +503,17 @@ impl Run<'_> {
             self.step.save(self.state)?;
 
             self.meter.enter(Phase::Releasing);
+            // Receipts may take time to persist. Refuse release if either side changed meanwhile.
+            let local = self.pc_hashes(folder, &good)?;
+            let remote = self.phone.hashes(&folder.phone, &good, &|_| self.meter.checkpoint())?;
+            for path in &good {
+                ensure(local.get(path) == sent.get(path) && remote.get(path) == sent.get(path), || {
+                    format!("Recovery required. {path} changed before removal. Both copies were kept.")
+                })?;
+            }
             remove(self.phone, folder, from, &good)?;
             bytes += good.iter().map(|p| originals[p].bytes).sum::<u64>();
             files += good.len();
-
-            let bad: Vec<String> = present.iter().filter(|p| !good.contains(p)).cloned().collect();
-            if bad.is_empty() {
-                break;
-            }
-            // Throw away only the copies that didn't match. Their originals are untouched.
-            remove(self.phone, folder, item.to, &bad)?;
-            ensure(attempt < ATTEMPTS, || {
-                format!(
-                    "{} didn't match after {ATTEMPTS} tries. The original is safe. Try another cable or port, then choose Resume.",
-                    bad[0]
-                )
-            })?;
         }
         self.step.batch = None;
         self.step.save(self.state)?;
@@ -515,7 +563,7 @@ impl Run<'_> {
                     if let Some(parent) = local.parent() {
                         fs::create_dir_all(parent)?;
                     }
-                    let mut file = File::create(&local)?;
+                    let mut file = if copies.contains_key(path) { File::create(&local)? } else { File::create_new(&local)? };
                     session.receive(&folder.phone, path, &mut file, &tick)?;
                     pc::settle(&file, entry.modified)?;
                 }
