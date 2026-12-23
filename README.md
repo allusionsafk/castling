@@ -8,7 +8,9 @@ It is named after the one chess move where two pieces trade places.
 
 You have a 60 GB game on the laptop and another on the phone. You want them the other way round, and there isn't 60 GB free on either. Castling copies a piece, checks it, frees the space it came from, and repeats in both directions until the two folders have traded places.
 
-**Before you start** back up both folders and close programs using them. A swap deletes originals after copy checks. The planner reserves 10 GiB on the PC and 5 GiB on the phone, plus working space for an eligible file.
+**Before you start** back up both folders and close programs using them. A swap deletes originals after copy checks. The planner reserves 10 GiB on the PC and 5 GiB on the phone, plus working space. It never splits a file, so there has to be room for your largest one.
+
+If you'd rather do it by hand, here's [how to swap big folders when your PC and phone are both full](https://allusions.pages.dev/castling/pc-and-phone-full/).
 
 **[Download the preview for Windows](https://github.com/allusionsafk/castling/releases/tag/v0.1.0)**
 
