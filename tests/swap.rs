@@ -3,7 +3,7 @@ mod support;
 use castling::adb::Phone;
 use castling::engine::{self, Journal};
 use castling::error::Fail;
-use castling::meter::Meter;
+use castling::meter::{Meter, Phase};
 use castling::model::{Folder, GIB, Side};
 use std::collections::BTreeMap;
 use std::fs;
@@ -150,6 +150,64 @@ fn a_pulled_cable_never_loses_a_file_wherever_it_happens() {
         w.run().unwrap();
         w.swapped();
     }
+}
+
+/// Cuts the cable at every single command of a swap, before it runs or just after it ran,
+/// and expects the next run to finish the job with every byte intact.
+fn cut_every_command(name: &str, answer_only: bool) {
+    let mut cuts = 0;
+    loop {
+        let w = World::new(&format!("{name}{cuts}"), 200_000);
+        w.begin();
+        w.fake.faults.cut_answer.store(answer_only, Ordering::SeqCst);
+        w.fake.faults.cut_request.store(cuts, Ordering::SeqCst);
+        let first = w.run();
+        let reached = w.fake.faults.cut_request.swap(-1, Ordering::SeqCst) < 0;
+        w.nothing_lost();
+        if first.is_err() {
+            assert!(matches!(first, Err(Fail::Disconnected(_))), "cut {cuts}: {first:?}");
+            w.run().unwrap_or_else(|e| panic!("cut {cuts} could not be resumed: {e}"));
+        }
+        w.swapped();
+        if !reached {
+            break;
+        }
+        cuts += 1;
+    }
+    assert!(cuts > 15, "only {cuts} commands were cut");
+}
+
+#[test]
+fn a_cable_pulled_before_any_command_never_loses_a_file() {
+    cut_every_command("before", false);
+}
+
+#[test]
+fn an_answer_lost_after_any_command_never_loses_a_file() {
+    cut_every_command("after", true);
+}
+
+#[test]
+fn a_pc_original_cannot_be_edited_between_its_check_and_its_removal() {
+    let w = World::new("late-edit", 60 << 20);
+    w.begin();
+    let meter = Meter::new(None);
+    let game = w.a.pc.join("game.bin");
+    let mut tried = 0;
+    std::thread::scope(|scope| {
+        let swap = scope.spawn(|| engine::run(&w.phone, &w.state, &meter));
+        while !swap.is_finished() {
+            let view = meter.view();
+            if matches!(view.phase, Phase::Checking | Phase::Releasing) && view.from == Some(Side::Pc) && game.exists() {
+                tried += 1;
+                assert!(fs::OpenOptions::new().append(true).open(&game).is_err(), "edited during {:?}", view.phase);
+            }
+            std::thread::yield_now();
+        }
+        swap.join().unwrap().unwrap();
+    });
+    assert!(tried > 0, "the check was never observed");
+    w.swapped();
 }
 
 #[test]
