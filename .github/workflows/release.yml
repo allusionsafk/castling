@@ -6,16 +6,17 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
-  windows:
+  # Compiling runs code from every dependency, so this job can only read.
+  build:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --release --locked -- --test-threads=1
       - run: cargo build --release --locked
@@ -30,12 +31,32 @@ jobs:
           cp LICENSE pack/LICENSE.txt
           cp assets/OFL-Archivo.txt pack/
           (cd pack && 7z a -tzip -mx=9 "../Castling-$version-windows.zip" .)
-          sha256sum "Castling-$version-windows.zip" pack/Castling.exe
+          mkdir download && mv "Castling-$version-windows.zip" pack/Castling.exe download/
+          sha256sum download/*
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: download
+          path: download/*
+          if-no-files-found: error
+          retention-days: 3
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: download
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             Castling-*-windows.zip
-            pack/Castling.exe
-      - run: gh release create "$env:GITHUB_REF_NAME" (Get-Item Castling-*-windows.zip) --draft --prerelease --verify-tag --title "Castling $env:GITHUB_REF_NAME (preview)" --notes "Draft"
+            Castling.exe
+      - run: gh release create "$GITHUB_REF_NAME" Castling-*-windows.zip --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag --title "Castling $GITHUB_REF_NAME (preview)" --notes "Draft"
         env:
           GH_TOKEN: ${{ github.token }}
