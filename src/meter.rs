@@ -218,7 +218,7 @@ impl Meter {
 }
 
 fn rate(bytes: u64, time: Duration) -> Option<f64> {
-    (bytes > 0 && time.as_secs_f64() > 0.2).then(|| bytes as f64 / time.as_secs_f64())
+    (bytes > 0 && time.as_secs_f64() > 0.2).then_some(bytes as f64 / time.as_secs_f64())
 }
 
 impl Inner {
